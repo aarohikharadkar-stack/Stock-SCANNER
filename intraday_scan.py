@@ -109,7 +109,7 @@ def main():
         send("✅ Intraday Scanner चालू है। टेस्ट मैसेज सफल।")
         return
 
-    with open(intraday_stocks.txt) as f:
+    with open("intraday_stocks.txt" ) as f:
         stocks = [s.strip() for s in f if s.strip()]
 
     raw = yf.download(
