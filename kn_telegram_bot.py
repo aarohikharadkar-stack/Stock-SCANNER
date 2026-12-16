@@ -296,7 +296,10 @@ def main():
     assert TG_TOKEN and TG_CHAT, "TG_TOKEN aur TG_CHAT_ID set karein"
     send("🤖 KN Signal Bot chalu ✅  (5-min)\n/help dekhein")
     offset, last = 0, 0
+    start = time.time()
     while True:
+        if time.time() - start > int(os.environ.get("MAX_RUN_MINUTES", "9999")) * 60:
+            break
         offset = handle_updates(offset)
         if time.time() - last >= POLL_SECONDS:
             last = time.time()
