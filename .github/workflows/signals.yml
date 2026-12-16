@@ -1,0 +1,31 @@
+name: Signal Alerts
+
+on:
+  workflow_dispatch:
+  schedule:
+    # IST 8:30, 13:30, 18:30 पर शुरू (cron UTC में होता है); हर run लगातार हर 5 मिनट जाँचता है
+    - cron: "0 3,8,13 * * 1-5"
+
+concurrency:
+  group: signal-alerts
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install yfinance pandas numpy requests
+      - uses: actions/cache@v4
+        with:
+          path: sent.json
+          key: sent-${{ github.run_id }}
+          restore-keys: sent-
+      - run: python signal_scanner.py
+        env:
+          TIMEFRAME: "5m"
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
