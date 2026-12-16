@@ -1,0 +1,23 @@
+name: Intraday Alerts
+
+on:
+  schedule:
+    - cron: "17 3 * * 1-5"   # 8:47 AM IST
+    - cron: "47 6 * * 1-5"   # 12:17 PM IST
+  workflow_dispatch:
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install yfinance pandas numpy requests
+      - run: python intraday.py
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
