@@ -13,7 +13,10 @@ import pandas as pd
 import requests
 
 # ================= SETTINGS =================
-TIMEFRAME = os.getenv("TIMEFRAME", "5m")   # "5m", "15m", "1h", "1d"  (अपने चार्ट वाला रखें)
+TIMEFRAMES = ["15m", "1h"]
+TIMEFRAME = TIMEFRAMES[0]     # code खुद बदलता है
+SEND_SELL = False             # SELL अलर्ट भी चाहिए तो True करें
+ONCE_PER_DAY = True           # एक स्टॉक का BUY, हर timeframe पर दिन में एक बार
 USE_KN = True      # EMA 5/13 crossover
 USE_OD = True      # Range Filter + EMA ribbon
 MIN_SCORE = 0      # सिर्फ मज़बूत सिग्नल चाहिए तो 6 करें
@@ -153,7 +156,7 @@ def closed_only(df, symbol):
 def fetch_all(symbols):
     """सभी symbols का data एक साथ (तेज़, और Yahoo कम block करता है)"""
     import yfinance as yf
-    period = {"5m": "1mo", "15m": "60d", "1h": "730d", "1d": "2y"}[TIMEFRAME]
+    period = {"5m": "1mo", "15m": "60d", "1h": "1y", "1d": "2y"}[TIMEFRAME]
     raw = yf.download(symbols, period=period, interval=TIMEFRAME, group_by="ticker",
                       auto_adjust=False, progress=False, threads=True)
     out = {}
@@ -217,9 +220,32 @@ def send(text):
     return False
 
 MAX_AGE = timedelta(minutes=45)   # इससे पुराने सिग्नल नहीं भेजने
-RUN_FOR = timedelta(hours=5, minutes=40)   # GitHub की job 6 घंटे तक ही चलती है
+RUN_FOR = timedelta(0)   # एक बार जाँचकर बंद (GitHub के मुफ़्त मिनट बचाने के लिए)
+
+def fresh_signals(d):
+    """BUY के बाद दूसरा BUY तभी, जब बीच में SELL आया हो"""
+    last, out = None, {}
+    for i, x in enumerate(d.itertuples()):
+        buy = bool((USE_KN and x.kn_buy) or (USE_OD and x.od_buy))
+        sell = bool((USE_KN and x.kn_sell) or (USE_OD and x.od_sell))
+        if buy == sell:
+            continue
+        side = "BUY" if buy else "SELL"
+        if side != last:
+            out[i] = side
+        last = side
+    return out
 
 def scan(sent):
+    global TIMEFRAME
+    for tf in TIMEFRAMES:
+        TIMEFRAME = tf
+        try:
+            scan_one(sent)
+        except Exception as e:
+            print(tf, "scan error:", e, flush=True)
+
+def scan_one(sent):
     now = datetime.now(IST)
     jobs, seen = [], set()
     for group, items in WATCHLIST.items():
@@ -239,34 +265,37 @@ def scan(sent):
                 failed.append(name)
                 continue
             d = indicators(df)
-            # पिछली 6 candle देखें, ताकि data देर से आए तो भी सिग्नल न छूटे
-            for i in range(len(d) - 6, len(d)):
-                x, t = d.iloc[i], d.index[i]
-                age = datetime.now(IST) - (t + timedelta(minutes=5))
-                if TIMEFRAME == "5m" and age > MAX_AGE:
+            signals = fresh_signals(d)
+            mins = {"15m": 15, "1h": 60}[TIMEFRAME]
+            for i in range(len(d) - 4, len(d)):
+                side = signals.get(i)
+                if side is None or (side == "SELL" and not SEND_SELL):
                     continue
-                for side in ("BUY", "SELL"):
-                    k = side.lower()
-                    sources = []
-                    if USE_KN and x[f"kn_{k}"]:
-                        sources.append("KN EMA 5/13")
-                    if USE_OD and x[f"od_{k}"]:
-                        sources.append("OD Range Filter")
-                    key = f"{symbol}|{TIMEFRAME}|{t.isoformat()}|{side}"
-                    if not sources or key in sent:
-                        continue
-                    msg = build_message(name, group, d.iloc[:i + 1], side, sources)
-                    if msg and send(msg):
-                        sent.append(key)
-                        count += 1
-                        time.sleep(1.2)
+                x, t = d.iloc[i], d.index[i]
+                if datetime.now(IST) - (t + timedelta(minutes=mins)) > MAX_AGE:
+                    continue
+                stamp = t.date().isoformat() if ONCE_PER_DAY else t.isoformat()
+                key = f"{symbol}|{TIMEFRAME}|{stamp}|{side}"
+                if key in sent:
+                    continue
+                k = side.lower()
+                sources = []
+                if USE_KN and x[f"kn_{k}"]:
+                    sources.append("KN EMA 5/13")
+                if USE_OD and x[f"od_{k}"]:
+                    sources.append("OD Range Filter")
+                msg = build_message(name, group, d.iloc[:i + 1], side, sources)
+                if msg and send(msg):
+                    sent.append(key)
+                    count += 1
+                    time.sleep(1.2)
         except Exception as e:
             print(name, "error:", e)
             failed.append(name)
 
     with open(STATE_FILE, "w") as f:
         json.dump(sent[-6000:], f)
-    print(f"{now:%H:%M} Signals: {count} | Failed: {len(failed)}/{len(jobs)} {failed}", flush=True)
+    print(f"{now:%H:%M} {TIMEFRAME} Signals: {count} | Failed: {len(failed)}/{len(jobs)} {failed}", flush=True)
 
 def main():
     try:
