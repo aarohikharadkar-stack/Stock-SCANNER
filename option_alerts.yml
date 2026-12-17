@@ -1,0 +1,34 @@
+name: Signal Alerts
+
+on:
+  workflow_dispatch:
+  schedule:
+    # NSE: IST 9:32 से 15:47 तक हर 15 मिनट (cron UTC में होता है)
+    - cron: "2,17,32,47 4-9 * * 1-5"
+    - cron: "2,17 10 * * 1-5"
+    # Crude, Gas, Gold: IST 16:32 से 23:32 तक हर घंटे
+    - cron: "2 11-18 * * 1-5"
+
+concurrency:
+  group: signal-alerts
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install yfinance pandas numpy requests
+      - uses: actions/cache@v4
+        with:
+          path: sent.json
+          key: sent-${{ github.run_id }}
+          restore-keys: sent-
+      - run: python option_scanner.py
+        env:
+          UPSTOX_ANALYTICS_TOKEN: ${{ secrets.UPSTOX_ANALYTICS_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
