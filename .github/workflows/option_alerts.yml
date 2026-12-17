@@ -27,7 +27,8 @@ jobs:
           path: sent.json
           key: sent-${{ github.run_id }}
           restore-keys: sent-
-      - run: python signal_scanner.py
+      - run: python option_scanner.py
         env:
+          UPSTOX_ANALYTICS_TOKEN: ${{ secrets.UPSTOX_ANALYTICS_TOKEN }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
