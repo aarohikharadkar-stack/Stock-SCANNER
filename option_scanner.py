@@ -1,4 +1,3 @@
-
 """
 आपके इंडिकेटर पर Option अलर्ट: BUY सिग्नल -> CALL (CE), SELL सिग्नल -> PUT (PE)
 यह पहले शेयर वाला scanner (signal_scanner.py) चलाता है, फिर option देखता है।
@@ -16,8 +15,8 @@ import requests
 import signal_scanner as s
 
 TOKEN = os.getenv("UPSTOX_ANALYTICS_TOKEN", "").strip()
-SEND_PUT = True # PUT अलर्ट नहीं चाहिए तो False
-MIN_OPTION_VOLUME = 0 # कम volume वाले option छोड़ने हों तो बढ़ाएँ
+SEND_PUT = True            # PUT अलर्ट नहीं चाहिए तो False
+MIN_OPTION_VOLUME = 0      # कम volume वाले option छोड़ने हों तो बढ़ाएँ
 API = "https://api.upstox.com/v2"
 MASTER = "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz"
 
@@ -62,7 +61,7 @@ def pick_option(key, side):
         return None
     delta = abs((opt.get("option_greeks") or {}).get("delta") or 0.5)
     return {"strike": row["strike_price"], "expiry": expiries[0], "delta": delta,
-            "ltp": md["ltp"], "volume": md.get("volume") or 0,
+            "ikey": opt.get("instrument_key"), "ltp": md["ltp"], "volume": md.get("volume") or 0,
             "oi": md.get("oi") or 0, "prev_oi": md.get("prev_oi") or 0,
             "today": expiries[0] == today}
 
@@ -101,7 +100,7 @@ def pick_mcx(rows, commodity, side):
     q = quotes([okey]).get(okey) or {}
     if not q.get("last_price"):
         return None
-    return {"strike": best["strike_price"], "expiry": expiry.isoformat(), "delta": 0.5,
+    return {"strike": best["strike_price"], "expiry": expiry.isoformat(), "delta": 0.5, "ikey": okey,
             "ltp": q["last_price"], "volume": q.get("volume") or 0, "oi": q.get("oi") or 0,
             "prev_oi": None, "today": expiry == today, "spot": spot}
 
@@ -142,7 +141,7 @@ def use_mcx(data):
     """डॉलर वाला commodity data हटाकर MCX का data लगाएँ"""
     wanted = [x for x in MCX_NAMES if x in data]
     for x in wanted:
-        del data[x] # MCX न मिले तो भी डॉलर वाला अलर्ट नहीं
+        del data[x]                 # MCX न मिले तो भी डॉलर वाला अलर्ट नहीं
     if not wanted or not TOKEN:
         return data
     try:
@@ -156,8 +155,8 @@ def use_mcx(data):
         print("MCX data error:", e)
     return data
 
-OB_ALERTS = True # नया Order Block बनने पर अलग अलर्ट
-OB_PERIODS = 5 # आपकी TradingView script वाली settings
+OB_ALERTS = True       # नया Order Block बनने पर अलग अलर्ट
+OB_PERIODS = 5         # आपकी TradingView script वाली settings
 OB_THRESHOLD = 0.0
 OB_USE_WICKS = False
 
@@ -166,7 +165,7 @@ def order_blocks(d):
     o, h, l, c = (d[k].to_numpy() for k in ("Open", "High", "Low", "Close"))
     n, out = OB_PERIODS, {}
     for i in range(n + 1, len(d)):
-        j = i - n - 1 # OB वाली candle
+        j = i - n - 1                              # OB वाली candle
         if abs(c[j] - c[i - 1]) / c[j] * 100 < OB_THRESHOLD:
             continue
         after_o, after_c = o[i - n:i], c[i - n:i]
@@ -205,8 +204,8 @@ def message(name, side, o, d):
     head = "🟢🟢 CALL BUY" if side == "BUY" else "🔴🔴 PUT BUY"
     sign = 1 if side == "BUY" else -1
     spot = o.get("spot") or x.Close
-    risk = x.atr * 1.5 * spot / x.Close # commodity में डॉलर से रुपये के भाव पर
-    step = risk * o["delta"] # premium पर अंदाज़न असर
+    risk = x.atr * 1.5 * spot / x.Close      # commodity में डॉलर से रुपये के भाव पर
+    step = risk * o["delta"]                 # premium पर अंदाज़न असर
     p = o["ltp"]
     lines = [
         f"{head} — {name}",
@@ -239,7 +238,7 @@ def scan_options(cache):
     nse_open = 9 * 60 + 15 <= minute <= 15 * 60 + 30
     mcx_open = 9 * 60 <= minute <= 23 * 60 + 40
     if now.weekday() >= 5 or not (nse_open or mcx_open):
-        return # बाज़ार बंद हो तो option अलर्ट नहीं
+        return                               # बाज़ार बंद हो तो option अलर्ट नहीं
     try:
         with open(s.STATE_FILE) as f:
             sent = json.load(f)
@@ -337,4 +336,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-        
