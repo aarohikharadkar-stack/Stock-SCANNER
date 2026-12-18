@@ -17,7 +17,7 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install yfinance pandas numpy requests
-      - run: python orb_alert.py
+      - run: python orb_backtest.py
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
