@@ -77,7 +77,19 @@ def chart_url(symbol):
     tv = TV_INDEX.get(symbol) or TV_MCX.get(symbol) or "NSE:" + symbol.replace(".NS", "").replace("-", "_")
     return "https://www.tradingview.com/chart/?symbol=" + quote(tv, safe=":!")
 
-def tg(text, reply_to=None, symbol=None):
+TV_UNDER = {"^NSEI": "NIFTY", "^NSEBANK": "BANKNIFTY", "NIFTY_FIN_SERVICE.NS": "FINNIFTY",
+            "NIFTY_MID_SELECT.NS": "MIDCPNIFTY"}
+
+def option_url(symbol, opt, side):
+    """TradingView पर उसी option का चार्ट: UNDERLYING + yymmdd + C/P + strike"""
+    if symbol in TV_MCX or symbol == "^BSESN" or not opt:
+        return None
+    under = TV_UNDER.get(symbol) or symbol.replace(".NS", "").replace("-", "_")
+    exp = datetime.fromisoformat(opt["expiry"]).strftime("%y%m%d")
+    tv = f"NSE:{under}{exp}{'C' if side == 'BUY' else 'P'}{opt['strike']:g}"
+    return "https://www.tradingview.com/chart/?symbol=" + quote(tv, safe=":")
+
+def tg(text, reply_to=None, symbol=None, opt_url=None):
     """Telegram message; button 'चार्ट देखें' और hit message मूल अलर्ट का reply बनकर जाता है। message id लौटाता है"""
     if not s.BOT_TOKEN or not s.CHAT_ID:
         print(text, "\n")
@@ -87,8 +99,10 @@ def tg(text, reply_to=None, symbol=None):
         data["reply_to_message_id"] = reply_to
         data["allow_sending_without_reply"] = "true"
     if symbol:
-        data["reply_markup"] = json.dumps({"inline_keyboard": [[
-            {"text": "📈 चार्ट देखें", "url": chart_url(symbol)}]]})
+        row = [{"text": "📈 शेयर चार्ट", "url": chart_url(symbol)}]
+        if opt_url:
+            row.insert(0, {"text": "🎯 Option Premium चार्ट", "url": opt_url})
+        data["reply_markup"] = json.dumps({"inline_keyboard": [row]})
     for _ in range(3):
         r = requests.post(f"https://api.telegram.org/bot{s.BOT_TOKEN}/sendMessage", data=data, timeout=20)
         if r.status_code == 429:
@@ -142,7 +156,7 @@ def track_hits():
         elif t["hit"] == 3 or datetime.now(s.IST) > t["until"]:
             open_trades.remove(t)
         for m in msgs:
-            tg(m, reply_to=t["msg"], symbol=t["symbol"])
+            tg(m, reply_to=t["msg"], symbol=t["symbol"], opt_url=t["opt_url"])
             time.sleep(1.1)
 
 def scan(items, rows, sent):
@@ -183,7 +197,8 @@ def scan(items, rows, sent):
                 opt = o.pick_mcx(rows, commodity, side) if commodity else o.pick_option(key, side)
                 if opt and (opt["volume"] < MIN_OPTION_VOLUME or opt["ltp"] < MIN_PREMIUM):
                     continue
-                mid = tg(o.message(name, side, opt, d.iloc[:i + 1]), symbol=symbol) if opt else None
+                ourl = option_url(symbol, opt, side)
+                mid = tg(o.message(name, side, opt, d.iloc[:i + 1]), symbol=symbol, opt_url=ourl) if opt else None
                 if mid:
                     sent.add(state)
                     if opt.get("ikey"):
@@ -193,7 +208,7 @@ def scan(items, rows, sent):
                         open_trades.append({"name": name, "ikey": opt["ikey"], "entry": opt["ltp"],
                                             "label": f"{opt['strike']:g} {'CE' if side == 'BUY' else 'PE'}",
                                             "tps": tps, "sl": sl, "hit": 0, "until": end,
-                                            "msg": mid, "symbol": symbol})
+                                            "msg": mid, "symbol": symbol, "opt_url": ourl})
                     count += 1
                     time.sleep(1.1)
         except PermissionError:
