@@ -18,7 +18,7 @@ MAX_AGE = timedelta(minutes=8)          # इससे पुराना सि
 NICE = {"NIFTY 50": "NIFTY 50 (Index)", "BANK NIFTY": "BANKNIFTY (Index)",
         "SENSEX": "SENSEX (Index)", "FIN SERVICE": "FINNIFTY (Index)",
         "MIDCAP SELECT": "MIDCPNIFTY (Index)"}
-o.latest_zones = lambda d: ""           # Order Block lines बंद
+OB_ALERTS = True                        # नया Order Block बनने पर अलग अलर्ट
 
 def get_candles(path):
     r = requests.get("https://api.upstox.com/v3" + path, timeout=20, headers={
@@ -106,6 +106,17 @@ def scan(items, rows, sent):
             if df is None or len(df) < 100:
                 continue
             d = s.indicators(df)
+            if OB_ALERTS:
+                blocks = o.order_blocks(d)
+                for i in range(len(d) - 2, len(d)):
+                    block, t = blocks.get(i), d.index[i]
+                    if block is None or datetime.now(s.IST) - (t + timedelta(minutes=TF)) > MAX_AGE:
+                        continue
+                    state = f"OB3|{symbol}|{t.isoformat()}|{block[0]}"
+                    if state not in sent and s.send(o.ob_message(name, block, d.Close.iloc[i])):
+                        sent.add(state)
+                        count += 1
+                        time.sleep(1.1)
             signals = s.fresh_signals(d)
             for i in range(len(d) - 2, len(d)):
                 side, t = signals.get(i), d.index[i]
