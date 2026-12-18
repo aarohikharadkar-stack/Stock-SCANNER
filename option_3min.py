@@ -2,6 +2,7 @@
 3 मिनट Option अलर्ट (सिर्फ़ आपके इंडिकेटर): BUY -> CALL, SELL -> PUT
 Data सीधे Upstox से। signal_scanner.py और option_scanner.py इसी folder में रहें।
 """
+import json
 import time
 from datetime import datetime, timedelta
 from urllib.parse import quote
@@ -18,6 +19,11 @@ MAX_AGE = timedelta(minutes=8)          # इससे पुराना सि
 NICE = {"NIFTY 50": "NIFTY 50 (Index)", "BANK NIFTY": "BANKNIFTY (Index)",
         "SENSEX": "SENSEX (Index)", "FIN SERVICE": "FINNIFTY (Index)",
         "MIDCAP SELECT": "MIDCPNIFTY (Index)"}
+MIN_SCORE = 7                           # 1. इससे कम score वाले अलर्ट नहीं
+NEED_BOTH = True                        # 2. KN और OD दोनों एक दिशा में हों
+STOCK_VOL_X = 1.5                       # 4. स्टॉक का volume औसत का इतना गुना
+MIN_PREMIUM = 10                        # इससे सस्ते option का अलर्ट नहीं (₹)
+MIN_OPTION_VOLUME = 1000                # 4. option का न्यूनतम volume
 OB_ALERTS = True                        # नया Order Block बनने पर अलग अलर्ट
 
 def get_candles(path):
@@ -63,6 +69,52 @@ def watch_list():
 
 open_trades = []   # जिन अलर्ट पर नज़र रखनी है
 
+TV_INDEX = {"^NSEI": "NSE:NIFTY", "^NSEBANK": "NSE:BANKNIFTY", "^BSESN": "BSE:SENSEX",
+            "NIFTY_FIN_SERVICE.NS": "NSE:CNXFINANCE", "NIFTY_MID_SELECT.NS": "NSE:NIFTY_MID_SELECT"}
+TV_MCX = {"CL=F": "MCX:CRUDEOIL1!", "NG=F": "MCX:NATURALGAS1!", "GC=F": "MCX:GOLD1!"}
+
+def chart_url(symbol):
+    tv = TV_INDEX.get(symbol) or TV_MCX.get(symbol) or "NSE:" + symbol.replace(".NS", "").replace("-", "_")
+    return "https://www.tradingview.com/chart/?symbol=" + quote(tv, safe=":!")
+
+def tg(text, reply_to=None, symbol=None):
+    """Telegram message; button 'चार्ट देखें' और hit message मूल अलर्ट का reply बनकर जाता है। message id लौटाता है"""
+    if not s.BOT_TOKEN or not s.CHAT_ID:
+        print(text, "\n")
+        return 1
+    data = {"chat_id": s.CHAT_ID, "text": text}
+    if reply_to:
+        data["reply_to_message_id"] = reply_to
+        data["allow_sending_without_reply"] = "true"
+    if symbol:
+        data["reply_markup"] = json.dumps({"inline_keyboard": [[
+            {"text": "📈 चार्ट देखें", "url": chart_url(symbol)}]]})
+    for _ in range(3):
+        r = requests.post(f"https://api.telegram.org/bot{s.BOT_TOKEN}/sendMessage", data=data, timeout=20)
+        if r.status_code == 429:
+            time.sleep(r.json().get("parameters", {}).get("retry_after", 5) + 1)
+            continue
+        if not r.ok:
+            print("Telegram error:", r.status_code, r.text)
+            return None
+        return r.json()["result"]["message_id"]
+    return None
+
+def passes(x, side):
+    """(ठीक है?, कारण)"""
+    buy = side == "BUY"
+    sc, _ = s.score(x, side)
+    if sc < MIN_SCORE:
+        return False, f"score {sc}"
+    if NEED_BOTH:
+        kn = x.e5 > x.e13
+        od = x.Close > x.filt and x.Close > x.e50
+        if (kn and od) != buy and not (not kn and not od and not buy):
+            return False, "KN/OD एक दिशा में नहीं"
+    if x.vavg > 0 and x.Volume > 0 and x.Volume < STOCK_VOL_X * x.vavg:
+        return False, "volume कम"
+    return True, ""
+
 def levels(o_, side, x):
     """अलर्ट वाले ही premium टारगेट और Stop Loss"""
     spot = o_.get("spot") or x.Close
@@ -90,7 +142,7 @@ def track_hits():
         elif t["hit"] == 3 or datetime.now(s.IST) > t["until"]:
             open_trades.remove(t)
         for m in msgs:
-            s.send(m)
+            tg(m, reply_to=t["msg"], symbol=t["symbol"])
             time.sleep(1.1)
 
 def scan(items, rows, sent):
@@ -113,7 +165,7 @@ def scan(items, rows, sent):
                     if block is None or datetime.now(s.IST) - (t + timedelta(minutes=TF)) > MAX_AGE:
                         continue
                     state = f"OB3|{symbol}|{t.isoformat()}|{block[0]}"
-                    if state not in sent and s.send(o.ob_message(name, block, d.Close.iloc[i])):
+                    if state not in sent and tg(o.ob_message(name, block, d.Close.iloc[i]), symbol=symbol):
                         sent.add(state)
                         count += 1
                         time.sleep(1.1)
@@ -125,8 +177,14 @@ def scan(items, rows, sent):
                 state = f"3M|{symbol}|{t.isoformat()}|{side}"
                 if state in sent:
                     continue
+                ok, why = passes(d.iloc[i], side)
+                if not ok:
+                    continue
                 opt = o.pick_mcx(rows, commodity, side) if commodity else o.pick_option(key, side)
-                if opt and s.send(o.message(name, side, opt, d.iloc[:i + 1])):
+                if opt and (opt["volume"] < MIN_OPTION_VOLUME or opt["ltp"] < MIN_PREMIUM):
+                    continue
+                mid = tg(o.message(name, side, opt, d.iloc[:i + 1]), symbol=symbol) if opt else None
+                if mid:
                     sent.add(state)
                     if opt.get("ikey"):
                         tps, sl = levels(opt, side, d.iloc[i])
@@ -134,7 +192,8 @@ def scan(items, rows, sent):
                             else datetime.now(s.IST).replace(hour=23, minute=55)
                         open_trades.append({"name": name, "ikey": opt["ikey"], "entry": opt["ltp"],
                                             "label": f"{opt['strike']:g} {'CE' if side == 'BUY' else 'PE'}",
-                                            "tps": tps, "sl": sl, "hit": 0, "until": end})
+                                            "tps": tps, "sl": sl, "hit": 0, "until": end,
+                                            "msg": mid, "symbol": symbol})
                     count += 1
                     time.sleep(1.1)
         except PermissionError:
