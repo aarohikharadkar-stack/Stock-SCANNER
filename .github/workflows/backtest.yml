@@ -1,0 +1,16 @@
+name: ORB Backtest
+on: workflow_dispatch
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install yfinance pandas numpy
+      - run: python orb_backtest.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orb-trades
+          path: orb_trades.csv
