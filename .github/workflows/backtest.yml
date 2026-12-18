@@ -1,16 +1,29 @@
-name: ORB Backtest
-on: workflow_dispatch
+name: ORB Alert
+on:
+  schedule:
+    - cron: "*/5 4-5 * * 1-5"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: orb-alert
+  cancel-in-progress: false
 jobs:
-  backtest:
+  alert:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install yfinance pandas numpy
-      - run: python orb_backtest.py
-      - uses: actions/upload-artifact@v4
-        with:
-          name: orb-trades
-          path: orb_trades.csv
+      - run: pip install yfinance pandas numpy requests
+      - run: python orb_alert.py
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      - name: Save state
+        run: |
+          git config user.name "orb-bot"
+          git config user.email "orb-bot@users.noreply.github.com"
+          git add sent_alerts.json || true
+          git diff --cached --quiet || (git commit -m "update sent alerts" && git push)
