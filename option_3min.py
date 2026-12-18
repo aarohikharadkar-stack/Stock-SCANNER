@@ -1,4 +1,3 @@
-
 """
 3 मिनट Option अलर्ट (सिर्फ़ आपके इंडिकेटर): BUY -> CALL, SELL -> PUT
 Data सीधे Upstox से। signal_scanner.py और option_scanner.py इसी folder में रहें।
@@ -13,13 +12,13 @@ import requests
 import option_scanner as o
 import signal_scanner as s
 
-TF = 3 # मिनट
+TF = 3                                  # मिनट
 RUN_FOR = timedelta(hours=5, minutes=40)
-MAX_AGE = timedelta(minutes=8) # इससे पुराना सिग्नल नहीं भेजना
+MAX_AGE = timedelta(minutes=8)          # इससे पुराना सिग्नल नहीं भेजना
 NICE = {"NIFTY 50": "NIFTY 50 (Index)", "BANK NIFTY": "BANKNIFTY (Index)",
         "SENSEX": "SENSEX (Index)", "FIN SERVICE": "FINNIFTY (Index)",
         "MIDCAP SELECT": "MIDCPNIFTY (Index)"}
-o.latest_zones = lambda d: "" # Order Block lines बंद
+o.latest_zones = lambda d: ""           # Order Block lines बंद
 
 def get_candles(path):
     r = requests.get("https://api.upstox.com/v3" + path, timeout=20, headers={
@@ -34,7 +33,7 @@ history = {}
 
 def candles(key):
     k, today = quote(key, safe=""), datetime.now(s.IST).date()
-    if key not in history: # पुराना data एक ही बार
+    if key not in history:              # पुराना data एक ही बार
         history[key] = get_candles(
             f"/historical-candle/{k}/minutes/{TF}/{today}/{today - timedelta(days=10)}")
     rows = history[key] + get_candles(f"/historical-candle/intraday/{k}/minutes/{TF}")
@@ -44,7 +43,7 @@ def candles(key):
                       columns=["Time", "Open", "High", "Low", "Close", "Volume"])
     df.index = pd.to_datetime(df.pop("Time"), utc=True).dt.tz_convert(s.IST)
     df = df[~df.index.duplicated(keep="last")].sort_index()
-    return df[df.index + pd.Timedelta(minutes=TF) <= datetime.now(s.IST)] # सिर्फ़ पूरी candle
+    return df[df.index + pd.Timedelta(minutes=TF) <= datetime.now(s.IST)]   # सिर्फ़ पूरी candle
 
 def watch_list():
     """(नाम, symbol, Upstox key, commodity)"""
@@ -62,12 +61,44 @@ def watch_list():
                 out.append((NICE.get(name, name), symbol, key, commodity))
     return out, rows
 
+open_trades = []   # जिन अलर्ट पर नज़र रखनी है
+
+def levels(o_, side, x):
+    """अलर्ट वाले ही premium टारगेट और Stop Loss"""
+    spot = o_.get("spot") or x.Close
+    step = x.atr * 1.5 * spot / x.Close * o_["delta"]
+    p = o_["ltp"]
+    return [p + step, p + 2 * step, p + 3 * step], max(p - step, p * 0.5)
+
+def track_hits():
+    """Premium T1/T2/T3 या Stop Loss छूने पर message"""
+    if not open_trades:
+        return
+    q = o.quotes([t["ikey"] for t in open_trades])
+    for t in list(open_trades):
+        ltp = (q.get(t["ikey"]) or {}).get("last_price")
+        if not ltp:
+            continue
+        msgs = []
+        for n, tp in enumerate(t["tps"], 1):
+            if n > t["hit"] and ltp >= tp:
+                t["hit"] = n
+                msgs.append(f"🎯✅ T{n} HIT — {t['name']} {t['label']}\nPremium अभी: ₹{ltp:,.2f} (T{n}: {tp:,.2f})\nEntry: ₹{t['entry']:,.2f}")
+        if ltp <= t["sl"]:
+            msgs.append(f"🛑❌ STOP LOSS HIT — {t['name']} {t['label']}\nPremium अभी: ₹{ltp:,.2f} (SL: {t['sl']:,.2f})\nEntry: ₹{t['entry']:,.2f}")
+            open_trades.remove(t)
+        elif t["hit"] == 3 or datetime.now(s.IST) > t["until"]:
+            open_trades.remove(t)
+        for m in msgs:
+            s.send(m)
+            time.sleep(1.1)
+
 def scan(items, rows, sent):
     now = datetime.now(s.IST)
     minute = now.hour * 60 + now.minute
     count = 0
     for name, symbol, key, commodity in items:
-        is_open = (9 * 60 <= minute <= 23 * 60 + 40) if commodity else (9 * 60 + 15 <= minute <= 15 * 60 + 36)
+        is_open = (9 * 60 <= minute <= 23 * 60 + 54) if commodity else (9 * 60 + 15 <= minute <= 15 * 60 + 36)
         if not is_open:
             continue
         try:
@@ -86,17 +117,32 @@ def scan(items, rows, sent):
                 opt = o.pick_mcx(rows, commodity, side) if commodity else o.pick_option(key, side)
                 if opt and s.send(o.message(name, side, opt, d.iloc[:i + 1])):
                     sent.add(state)
+                    if opt.get("ikey"):
+                        tps, sl = levels(opt, side, d.iloc[i])
+                        end = datetime.now(s.IST).replace(hour=15, minute=30) if not commodity \
+                            else datetime.now(s.IST).replace(hour=23, minute=55)
+                        open_trades.append({"name": name, "ikey": opt["ikey"], "entry": opt["ltp"],
+                                            "label": f"{opt['strike']:g} {'CE' if side == 'BUY' else 'PE'}",
+                                            "tps": tps, "sl": sl, "hit": 0, "until": end})
                     count += 1
                     time.sleep(1.1)
         except PermissionError:
             raise
         except Exception as e:
             print(name, "error:", e)
-    print(f"{now:%H:%M} alerts: {count}", flush=True)
+    try:
+        track_hits()
+    except PermissionError:
+        raise
+    except Exception as e:
+        print("hit-check error:", e)
+    print(f"{now:%H:%M} alerts: {count} | नज़र में: {len(open_trades)}", flush=True)
 
 def main():
     if not o.TOKEN:
         raise SystemExit("UPSTOX_ANALYTICS_TOKEN नहीं मिला")
+    if datetime.now(s.IST).hour < 8:    # रात में देर से शुरू हुआ run तुरंत बंद
+        return
     s.TIMEFRAME = f"{TF}m"
     start, sent = datetime.now(s.IST), set()
     items, rows = watch_list()
@@ -109,10 +155,9 @@ def main():
             raise SystemExit(1)
         now = datetime.now(s.IST)
         if now.date() != start.date() or now.weekday() >= 5 or now - start > RUN_FOR \
-                or now.hour * 60 + now.minute > 23 * 60 + 40:
+                or now.hour * 60 + now.minute > 23 * 60 + 50:
             break
         time.sleep(TF * 60 - (now.minute % TF * 60 + now.second) + 8)
 
 if __name__ == "__main__":
     main()
-
