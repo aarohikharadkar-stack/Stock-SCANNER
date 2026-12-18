@@ -196,6 +196,8 @@ def load_state(today: str) -> dict:
 
 
 def main() -> None:
+    if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+        send_telegram("✅ ORB Alert टेस्ट: Telegram कनेक्शन ठीक है")
     fake = os.environ.get("ORB_NOW")
     now = datetime.fromisoformat(fake).astimezone(IST) if fake else datetime.now(IST)
     if now.weekday() >= 5:
