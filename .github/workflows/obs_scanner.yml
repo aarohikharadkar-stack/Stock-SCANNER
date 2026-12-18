@@ -1,0 +1,49 @@
+name: OBS Scanner
+
+on:
+  schedule:
+    - cron: "40 3 * * 1-5"   # 09:10 IST, runs till ~15:05 IST
+    - cron: "30 9 * * 1-5"   # 15:00 IST, runs till 15:40 IST
+  workflow_dispatch:
+
+concurrency:
+  group: obs-scanner
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Restore state
+        uses: actions/cache/restore@v4
+        with:
+          path: state.json
+          key: obs-state-${{ github.run_id }}
+          restore-keys: obs-state-
+
+      - name: Run scanner
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          STOP_AT: ${{ github.event.schedule == '30 9 * * 1-5' && '15:41' || '15:05' }}
+        run: python obs_scanner.py --stop-at "$STOP_AT"
+
+      - name: Save state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: state.json
+          key: obs-state-${{ github.run_id }}
