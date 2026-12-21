@@ -1,7 +1,6 @@
-Agent Indicator (OBS Single Signal) - 5 Minute NSE Scanner -> Telegram
-Signal logic = आपकी Pine script, Settings = Agent Indicator की photo
-केवल Observation के लिए। यह निवेश सलाह नहीं है।
-"""
+# Agent Indicator - 5 Minute NSE Scanner -> Telegram
+# Signal logic = Pine script, Settings = Agent Indicator photo
+# केवल Observation के लिए, यह निवेश सलाह नहीं है
 
 import io
 import json
