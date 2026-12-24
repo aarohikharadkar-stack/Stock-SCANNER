@@ -3,6 +3,7 @@
 # Signal logic = Pine script, Settings = Agent Indicator photo
 # केवल Observation के लिए, यह निवेश सलाह नहीं है
 
+import gzip
 import io
 import json
 import os
@@ -23,23 +24,29 @@ RANGE_MULTIPLIER = 3.0
 RR = [2, 3, 4] # Target 1, 2, 3
 # आपकी Pine script वाली settings
 OBS_MINUTES = 3
-CUTOFF_MINUTES = 240
+CUTOFF_MINUTES = 360 # 9:15 से 3:15 PM तक signal
+MAX_DELAY_MINUTES = 60 # इससे पुराना signal नहीं भेजना
 EMA_LEN = 20
 VOL_MULT = 1.2
 MAX_RANGE_ATR = 15.0
 MIN_RANGE_ATR = 0.5
 # True = signal तभी जब Range Filter (100/3) भी उसी दिशा में हो
 # False = सिर्फ आपकी Pine script जैसा signal
-USE_RANGE_FILTER = True
+USE_RANGE_FILTER = False
 MIN_RATING = 0 # 0 = सब signal, 7 = सिर्फ 7/10 या ऊपर
 CHUNK_SIZE = 80
 STATE_FILE = "state.json"
+# MCX (Upstox से data)
+COMMODITIES = {"CRUDEOIL": "Crude Oil", "NATURALGAS": "Natural Gas", "GOLD": "Gold"}
+MCX_CUTOFF_MINUTES = 840 # 9:00 से रात 11:00 बजे तक
 # ============================================
 
 IST = timezone(timedelta(hours=5, minutes=30))
 BOT_TOKEN = (os.getenv("TELEGRAM_BOT_TOKEN") or os.getenv("TELEGRAM_TOKEN")
              or os.getenv("BOT_TOKEN") or "").strip()
 CHAT_ID = (os.getenv("TELEGRAM_CHAT_ID") or os.getenv("CHAT_ID") or "").strip()
+UPSTOX_TOKEN = (os.getenv("UPSTOX_ANALYTICS_TOKEN") or os.getenv("UPSTOX_ACCESS_TOKEN")
+                or os.getenv("UPSTOX_TOKEN") or "").strip()
 
 INDEX_LISTS = {
     "NIFTY50": "ind_nifty50list.csv",
@@ -170,6 +177,61 @@ def download(tickers):
     return out
 
 
+# ---------------- MCX data (Upstox) ----------------
+def mcx_contracts():
+    """हर commodity का सबसे पास वाला future contract: {symbol: instrument_key}."""
+    url = "https://assets.upstox.com/market-quote/instruments/exchange/MCX.json.gz"
+    try:
+        r = requests.get(url, timeout=30)
+        r.raise_for_status()
+        rows = json.loads(gzip.decompress(r.content))
+    except Exception as e:
+        print("MCX list fail:", type(e).__name__)
+        return {}
+    today_ms = now_ist().replace(hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000
+    out = {}
+    for sym in COMMODITIES:
+        futs = [x for x in rows if x.get("instrument_type") == "FUT"
+                and x.get("underlying_symbol") == sym and x.get("expiry", 0) >= today_ms]
+        if futs:
+            out[sym] = min(futs, key=lambda x: x["expiry"])["instrument_key"]
+    return out
+
+
+def mcx_candles(key):
+    base = "https://api.upstox.com/v3/historical-candle/"
+    k = requests.utils.quote(key, safe="")
+    today = now_ist().date()
+    urls = [f"{base}{k}/minutes/5/{today - timedelta(days=1)}/{today - timedelta(days=20)}",
+            f"{base}intraday/{k}/minutes/5"]
+    headers = {"Accept": "application/json", "Authorization": f"Bearer {UPSTOX_TOKEN}"}
+    rows = []
+    for url in urls:
+        r = requests.get(url, headers=headers, timeout=20)
+        if not r.ok:
+            print("Upstox error:", r.status_code, r.text[:200])
+            return None
+        rows += r.json()["data"]["candles"]
+    if not rows:
+        return None
+    df = pd.DataFrame([c[:6] for c in rows], columns=["Time", "Open", "High", "Low", "Close", "Volume"])
+    df.index = pd.DatetimeIndex(pd.to_datetime(df.pop("Time"), utc=True))
+    df = df[~df.index.duplicated(keep="last")].sort_index()
+    return clean(df.astype(float))
+
+
+def mcx_download(contracts):
+    out = {}
+    for sym, key in contracts.items():
+        try:
+            df = mcx_candles(key)
+            if df is not None and len(df) > SAMPLING_PERIOD * 3:
+                out["MCX:" + sym] = df
+        except Exception as e:
+            print("MCX data fail", sym, type(e).__name__)
+    return out
+
+
 # ---------------- Indicator ----------------
 def range_filter_dir(src):
     """हर candle की दिशा: 1 = ऊपर, -1 = नीचे, 0 = कोई नहीं."""
@@ -201,16 +263,16 @@ def rsi(close, n=14):
     return 100 - 100 / (1 + gain / loss)
 
 
-def today_signal(df, open_time="09:15", cutoff=None):
-    """आज का पहला signal (Pine script जैसा). नहीं मिला तो None."""
+def today_signals(df, open_time="09:15", cutoff=None):
+    """आज के सभी signal. हर नए breakout पर एक signal."""
     day = now_ist().date()
     mask = df.index.date == day
     if mask.sum() < 2:
-        return None
+        return []
     today = df[mask]
     first = today.index[0]
     if first.strftime("%H:%M") != open_time:
-        return None
+        return []
 
     prev_close = df["Close"].shift()
     tr = pd.concat([df["High"] - df["Low"], (df["High"] - prev_close).abs(),
@@ -227,9 +289,15 @@ def today_signal(df, open_time="09:15", cutoff=None):
     or_high, or_low = float(opening["High"].max()), float(opening["Low"].min())
     rng = or_high - or_low
 
+    signals = []
+    armed = {1: True, -1: True} # range में वापस आने पर ही अगला signal
     for ts, c in today.iloc[len(opening):].iterrows():
         if ts >= first + pd.Timedelta(minutes=cutoff or CUTOFF_MINUTES):
             break
+        if c["Close"] <= or_high:
+            armed[1] = True
+        if c["Close"] >= or_low:
+            armed[-1] = True
         if not (atr[ts] * MIN_RANGE_ATR <= rng <= atr[ts] * MAX_RANGE_ATR):
             continue
         if not (c["Volume"] > 0 and c["Volume"] >= vol_avg[ts] * VOL_MULT):
@@ -242,13 +310,16 @@ def today_signal(df, open_time="09:15", cutoff=None):
         if not (buy or sell):
             continue
         side = 1 if buy else -1
+        if not armed[side]:
+            continue
+        armed[side] = False
         obs, sl = (or_high, or_low) if buy else (or_low, or_high)
-        return {"ts": ts, "side": side, "close": float(close), "obs": obs, "sl": sl,
+        signals.append({"ts": ts, "side": side, "close": float(close), "obs": obs, "sl": sl,
                 "targets": [obs + side * rng * k for k in RR],
                 "volume": float(c["Volume"]), "ratio": float(c["Volume"] / vol_avg[ts]),
                 "rsi": float(rsi_all[ts]), "rf": int(direction[ts]),
-                "open": float(c["Open"]), "high": float(c["High"]), "low": float(c["Low"])}
-    return None
+                "open": float(c["Open"]), "high": float(c["High"]), "low": float(c["Low"])})
+    return signals
 
 
 # ---------------- Volume engine + Rating ----------------
@@ -294,7 +365,7 @@ def signal_text(name, tags, sig, score):
         f"Ref Target 1 (1:{RR[0]}) @ {t[0]:.2f}",
         f"Ref Target 2 (1:{RR[1]}) @ {t[1]:.2f}",
         f"Ref Target 3 (1:{RR[2]}) @ {t[2]:.2f}",
-        f"अभी Price: {sig['close']:.2f}",
+        f"Signal candle का भाव: {sig['close']:.2f}",
         "",
         "📊 VOLUME (अनुमान)",
         f"Volume: {sig['volume']:,.0f} | {ratio:.1f}x average ({vol_label})",
@@ -361,12 +432,20 @@ def save_state(state):
 
 
 # ---------------- Scan ----------------
-def scan(universe, state):
+def scan(universe, state, contracts):
     items = {} # yahoo ticker -> (name, tradingview symbol, tags)
     for sym, tags in universe.items():
         items[sym + ".NS"] = (sym, "NSE:" + sym.replace("&", "_").replace("-", "_"), tags)
 
-    data = download(list(items))
+    t = now_ist()
+    # शेयर सिर्फ market के समय, MCX पूरे दिन
+    stocks_open = (9, 20) <= (t.hour, t.minute) <= (15, 45)
+    data = download(list(items)) if stocks_open else {}
+    if not stocks_open:
+        items = {}
+    for sym in contracts:
+        items["MCX:" + sym] = (COMMODITIES[sym], f"MCX:{sym}1!", ["MCX"])
+    data.update(mcx_download(contracts))
     print(f"{now_ist():%H:%M} data मिला: {len(data)}/{len(items)}")
 
     for trade in state["trades"]:
@@ -376,22 +455,20 @@ def scan(universe, state):
 
     found = []
     done = set(state["sent"])
-    fresh_after = pd.Timestamp(now_ist()) - pd.Timedelta(minutes=20)
+    fresh_after = pd.Timestamp(now_ist()) - pd.Timedelta(minutes=MAX_DELAY_MINUTES)
     for ticker, df in data.items():
-        if ticker in done: # एक stock का दिन में एक ही signal
-            continue
         try:
-            sig = today_signal(df)
-            if not sig:
-                continue
-            if sig["ts"] + pd.Timedelta(minutes=5) < fresh_after:
-                state["sent"].append(ticker) # पुराना signal, नहीं भेजना
-                continue
-            score = rating(sig)
-            if score < MIN_RATING:
-                state["sent"].append(ticker)
-                continue
-            found.append((score, ticker, sig))
+            if ticker.startswith("MCX:"):
+                sigs = today_signals(df, open_time="09:00", cutoff=MCX_CUTOFF_MINUTES)
+            else:
+                sigs = today_signals(df)
+            for sig in sigs:
+                key = f"{ticker}|{sig['ts'].isoformat()}" # एक signal दो बार नहीं
+                if key in done or sig["ts"] + pd.Timedelta(minutes=5) < fresh_after:
+                    continue
+                score = rating(sig)
+                if score >= MIN_RATING:
+                    found.append((score, ticker, sig))
         except Exception:
             print("Error in", ticker)
             traceback.print_exc()
@@ -401,7 +478,7 @@ def scan(universe, state):
         msg_id = send(signal_text(name, tags, sig, score), tv)
         if msg_id is None:
             continue
-        state["sent"].append(ticker)
+        state["sent"].append(f"{ticker}|{sig['ts'].isoformat()}")
         trade = {"ticker": ticker, "name": name, "tv": tv, "side": sig["side"], "sl": sig["sl"],
                  "targets": sig["targets"], "hit": 0, "done": False, "queue": [],
                  "msg_id": msg_id, "last": sig["ts"].isoformat()}
@@ -424,47 +501,13 @@ def main():
             sys.exit("ERROR: Telegram message नहीं गया। Token / Chat ID जाँचें")
         universe, missing = load_universe()
         got = download([s + ".NS" for s in list(universe)[:10]])
-        send(f"Test: stocks={len(universe)}, data={len(got)}/10, list fail={missing or 'कोई नहीं'}")
+        mcx = mcx_download(mcx_contracts()) if UPSTOX_TOKEN else {}
+        send(f"Test: stocks={len(universe)}, data={len(got)}/10, MCX={len(mcx)}/{len(COMMODITIES)}, "
+             f"list fail={missing or 'कोई नहीं'}")
         return
 
     now = now_ist()
     # RUN_UNTIL: इस run का आखिरी समय
-    hh, mm = map(int, os.getenv("RUN_UNTIL", "15:35").split(":"))
+    hh, mm = map(int, (os.getenv("RUN_UNTIL") or "23:05").split(":"))
     stop = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
-    if now.weekday() >= 5 or now >= stop:
-        print("अभी market session नहीं है")
-        return
-
-    start = now.replace(hour=9, minute=20, second=20, microsecond=0)
-    if now < start:
-        time.sleep((start - now).total_seconds())
-
-    universe, missing = load_universe()
-    state = load_state()
-    if not state["started"]:
-        note = f"🔔 {INDICATOR_NAME}\n▶️ Scanner शुरू: {len(universe)} stocks"
-        if missing:
-            note += f"\n⚠️ Download नहीं हुई list: {', '.join(missing)} (backup use हो रहा है)"
-        state["started"] = send(note) is not None
-        save_state(state)
-
-    empty = 0
-    while now_ist() < stop:
-        try:
-            count = scan(universe, state)
-        except Exception:
-            traceback.print_exc()
-            count = 0
-        empty = empty + 1 if count == 0 else 0
-        if empty == 4:
-            send("⚠️ 4 scan से data नहीं मिल रहा (holiday या Yahoo की दिक्कत)")
-        t = now_ist()
-        wait = 300 - (t.minute % 5 * 60 + t.second) + 20
-        if t + timedelta(seconds=wait) >= stop:
-            break
-        time.sleep(wait)
-
-
-if __name__ == "__main__":
-    main()
-
+   
