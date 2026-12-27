@@ -1,0 +1,43 @@
+
+name: ORB Paper Trading
+
+on:
+  schedule:
+    - cron: "7,22,37,52 3-18 * * 1-5" # भारत समय लगभग 8:37 AM से 12:22 AM
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: orb-paper
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - run: python orb_paper.py
+        env:
+          UPSTOX_TOKEN: ${{ secrets.UPSTOX_TOKEN }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      - name: Save record
+        if: always()
+        run: |
+          git config user.name "orb-bot"
+          git config user.email "orb-bot@users.noreply.github.com"
+          for f in orb_state.json orb_trades.csv; do
+            if [ -f "$f" ]; then git add "$f"; fi
+          done
+          if ! git diff --cached --quiet; then
+            git commit -m "ORB record update"
+            git pull --rebase
+            git push
+          fi
+
