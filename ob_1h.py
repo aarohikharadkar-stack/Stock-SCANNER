@@ -15,11 +15,16 @@ from orb_paper import IST, at
 
 PERIODS = 5
 MIN_OPTION_SCORE = 7 # इतने या ज़्यादा स्कोर पर ही ऑप्शन
+MIN_PRICE = 500 # इससे महंगे स्टॉक पर ही नया सिग्नल
 OPTIONS = {} # स्टॉक के ऑप्शन contract
 STATE_FILE = "ob_state.json"
 TRADES_FILE = "ob_trades.csv"
 NSE_URL = "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz"
 BASE = "https://api.upstox.com/v3/historical-candle"
+MCX_URL = "https://assets.upstox.com/market-quote/instruments/exchange/MCX.json.gz"
+INDICES = {"NIFTY": "NSE_INDEX|Nifty 50", "BANKNIFTY": "NSE_INDEX|Nifty Bank"}
+COMMODITIES = ("CRUDEOIL", "NATURALGAS", "GOLD")
+INDEX_FUT = {} # इंडेक्स का वॉल्यूम उसके फ़्यूचर से
 
 
 def send(text):
@@ -54,13 +59,47 @@ def fo_stocks():
     r = requests.get(NSE_URL, timeout=60)
     r.raise_for_status()
     out = {}
+    futures = {}
     for x in json.loads(gzip.decompress(r.content)):
         key = x.get("underlying_key") or ""
         if x.get("instrument_type") in ("CE", "PE"):
             OPTIONS.setdefault(key, []).append(x)
         if x.get("instrument_type") == "FUT" and key.startswith("NSE_EQ"):
             out[x.get("underlying_symbol") or x.get("asset_symbol")] = key
+        if x.get("instrument_type") == "FUT" and key in INDICES.values():
+            futures.setdefault(key, []).append(x)
+    for key, rows in futures.items():
+        live = [x for x in rows if x["expiry"] / 1000 > time.time()]
+        if live:
+            INDEX_FUT[key] = min(live, key=lambda x: x["expiry"])["instrument_key"]
     return out
+
+
+def commodities(today):
+    """MCX: सबसे नज़दीकी ऑप्शन एक्सपायरी और उसका फ़्यूचर।"""
+    r = requests.get(MCX_URL, timeout=60)
+    r.raise_for_status()
+    rows = json.loads(gzip.decompress(r.content))
+    out, missing = {}, []
+    for name in COMMODITIES:
+        mine = [x for x in rows if str(x.get("trading_symbol", "")).startswith(name + " ")]
+        opts = [x for x in mine if x.get("instrument_type") in ("CE", "PE")
+                and (datetime.fromtimestamp(x["expiry"] / 1000, IST).date() - today).days >= 5]
+        if opts:
+            first = min(x["expiry"] for x in opts)
+            futs = [x for x in mine if x.get("instrument_type") == "FUT" and x["expiry"] >= first]
+            if futs:
+                key = min(futs, key=lambda x: x["expiry"])["instrument_key"]
+                out[name] = key
+                OPTIONS[key] = [x for x in opts if x["expiry"] == first]
+                continue
+        missing.append(f"{name}: MCX का contract नहीं मिला")
+    return out, missing
+
+
+def closing(key):
+    """बाज़ार बंद होने का समय (MCX रात तक चलता है)।"""
+    return (23, 55) if key.startswith("MCX") else (15, 30)
 
 
 def get(url, token):
@@ -84,7 +123,7 @@ def hourly(key, token, now):
     out = {}
     for c in rows:
         t = datetime.fromisoformat(c[0]).astimezone(IST)
-        end = min(t + timedelta(hours=1), at(t.date(), (15, 30)))
+        end = min(t + timedelta(hours=1), at(t.date(), closing(key)))
         if end <= now:
             out[t] = {"t": t, "o": c[1], "h": c[2], "l": c[3], "c": c[4], "v": c[5]}
     return [out[t] for t in sorted(out)]
@@ -188,11 +227,11 @@ def option_trade(name, key, s, token, state):
         return
     sl = price * 0.75
     targets = [price * 1.25, price * 1.5, price * 1.75]
-    send(f"📋 PAPER TRADING (स्टॉक ऑप्शन)\n"
+    send(f"📋 PAPER TRADING (ऑप्शन)\n"
          f"🟢 BUY {label}\nExpiry: {o['date']}\nLot: {o.get('lot_size')}\n"
          f"Buy भाव: {price:.2f}\nSL: {sl:.2f}\n"
          f"Target: {targets[0]:.2f} / {targets[1]:.2f} / {targets[2]:.2f}\n"
-         f"Option volume: {q['volume']:,}\nStock score: {s['score']}/10")
+         f"Option volume: {q['volume']:,}\nSignal score: {s['score']}/10")
     state["open"][label] = {"side": "BUY", "sign": 1, "entry": price, "sl": sl,
                             "targets": targets, "score": s["score"], "hit": 0,
                             "key": o["instrument_key"], "expiry": o["date"],
@@ -248,27 +287,43 @@ def main():
     stocks = fo_stocks()
     if not stocks:
         raise SystemExit("स्टॉक लिस्ट खाली है")
-    names = {**{n: p["key"] for n, p in state["open"].items()}, **stocks}
-    found, errors = [], []
+    stocks.update(INDICES)
+    errors = []
+    try:
+        mcx, missing = commodities(now.date())
+        stocks.update(mcx)
+        errors += missing
+    except Exception as e:
+        errors.append(f"MCX: {e}")
+    names = {**stocks, **{n: p["key"] for n, p in state["open"].items()}}
+    found = []
     for name, key in names.items():
         try:
             data = hourly(key, token, now)
+            if key in INDEX_FUT:
+                volume = {c["t"]: c["v"] for c in hourly(INDEX_FUT[key], token, now)}
+                for c in data:
+                    c["v"] = volume.get(c["t"], 0)
             p = state["open"].get(name)
             if p and update(name, p, data):
                 del state["open"][name]
                 p = None
-            elif p and p.get("expiry", "9999") <= str(now.date()) and now.hour >= 15 and now.minute >= 30:
+            elif p and p.get("expiry", "9999") <= str(now.date()) and (now.hour, now.minute) >= closing(p["key"]):
                 last = data[-1]["c"] if data else p["entry"]
                 send(f"📋 PAPER बंद: {name} (EXPIRY)\nआखिरी भाव: {last:.2f}\n"
                      f"Points: {last - p['entry']:+.2f}")
                 del state["open"][name]
             if name not in stocks:
                 continue # ऑप्शन पर नया सिग्नल नहीं ढूँढना
+            special = name in INDICES or name in COMMODITIES
+            if not data or (not special and data[-1]["c"] <= MIN_PRICE):
+                continue
             s = find_signal(data)
+            end = min(data[-1]["t"] + timedelta(hours=1), at(data[-1]["t"].date(), closing(key)))
             # सिर्फ़ ताज़ा सिग्नल, और एक स्टॉक में एक ही खुला ट्रेड
             if (s and not p and state["seen"].get(name) != s["time"]
-                    and data[-1]["t"].date() == now.date()):
-                found.append((name, key, s))
+                    and now - end <= timedelta(hours=2)):
+                found.append((name, stocks[name], s))
         except Exception as e:
             errors.append(f"{name}: {e}")
     found.sort(key=lambda x: -x[2]["score"])
