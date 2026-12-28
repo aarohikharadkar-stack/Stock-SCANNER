@@ -1,17 +1,17 @@
-
 """1 घंटे का Order Block, पेपर ट्रेडिंग। कोई असली ऑर्डर नहीं लगता।
 OB नियम वही हैं जो Order Block Finder में हैं: 1 उलटी कैंडल + लगातार 5 कैंडल।"""
 import csv
 import gzip
 import json
 import os
+import re
 import time
 from datetime import datetime, timedelta
 from urllib.parse import quote
 
 import requests
 
-from orb_paper import IST, at, send
+from orb_paper import IST, at
 
 PERIODS = 5
 MIN_OPTION_SCORE = 7 # इतने या ज़्यादा स्कोर पर ही ऑप्शन
@@ -20,6 +20,33 @@ STATE_FILE = "ob_state.json"
 TRADES_FILE = "ob_trades.csv"
 NSE_URL = "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz"
 BASE = "https://api.upstox.com/v3/historical-candle"
+
+
+def send(text):
+    """Telegram पर मैसेज भेजो।"""
+    raw = os.environ.get("TELEGRAM_TOKEN", "")
+    chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip().strip("\"'")
+    # secret में "bot", स्पेस या कोट आ गए हों तो सिर्फ़ असली टोकन निकालो
+    m = re.search(r"\d+:[A-Za-z0-9_-]{30,}", raw)
+    if not m:
+        raise RuntimeError("TELEGRAM_TOKEN खाली या गलत है")
+    if not chat:
+        raise RuntimeError("TELEGRAM_CHAT_ID खाली है")
+    for wait in (5, 20, None):
+        try:
+            r = requests.post(f"https://api.telegram.org/bot{m.group()}/sendMessage",
+                              data={"chat_id": chat, "text": text}, timeout=30)
+        except requests.RequestException:
+            raise RuntimeError("Telegram से कनेक्शन नहीं हुआ") from None
+        if r.status_code == 429 and wait:
+            time.sleep(wait)
+            continue
+        if r.status_code in (401, 404):
+            raise RuntimeError("Telegram टोकन गलत या पुराना है, BotFather से नया लेकर "
+                               "TELEGRAM_TOKEN secret में डालें")
+        if not r.ok:
+            raise RuntimeError(f"Telegram error {r.status_code}: {r.text[:200]}")
+        return
 
 
 def fo_stocks():
@@ -266,4 +293,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
