@@ -1,17 +1,16 @@
-
 name: OB 1H Paper Trading
 
 on:
   schedule:
-    - cron: "50 4-9 * * 1-5" # 10:20 से 3:20 (भारत समय)
-    - cron: "5 10 * * 1-5" # 3:35 PM
+    - cron: "50 4-18 * * 1-5"
   workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: ob-paper
+  group: ob-1h
+  cancel-in-progress: false
 
 jobs:
   run:
@@ -37,8 +36,7 @@ jobs:
             if [ -f "$f" ]; then git add "$f"; fi
           done
           if ! git diff --cached --quiet; then
-            git commit -m "OB record update"
-            git pull --rebase
+            git commit -m "OB record"
+            git pull --rebase --autostash
             git push
           fi
-
