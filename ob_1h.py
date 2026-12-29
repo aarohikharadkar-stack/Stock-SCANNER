@@ -27,8 +27,44 @@ COMMODITIES = ("CRUDEOIL", "NATURALGAS", "GOLD")
 INDEX_FUT = {} # इंडेक्स का वॉल्यूम उसके फ़्यूचर से
 
 
-def send(text):
-    """Telegram पर मैसेज भेजो।"""
+def chart(name):
+    """TradingView चार्ट का लिंक। ऑप्शन में नीचे वाले स्टॉक/इंडेक्स का चार्ट।"""
+    base = name.split()[0]
+    if base in COMMODITIES:
+        symbol = f"MCX:{base}1!"
+    else:
+        symbol = "NSE:" + base.replace("&", "_").replace("-", "_")
+    return "https://www.tradingview.com/chart/?symbol=" + quote(symbol, safe="")
+
+
+def strength(score):
+    return "💪 STRONG" if score >= 7 else "👌 MEDIUM" if score >= 4 else "⚠️ WEAK"
+
+
+def rsi_text(value, sign):
+    side = "Buying" if sign == 1 else "Selling"
+    x = value if sign == 1 else 100 - value
+    if x > 80:
+        word = f"{side} बहुत ज़्यादा हो चुकी, सावधान"
+    elif 55 <= x <= 70:
+        word = f"STRONG {side}"
+    elif x >= 50:
+        word = f"MEDIUM {side}"
+    else:
+        word = f"WEAK {side}"
+    return f"RSI: {value:.0f} ({word})"
+
+
+def levels(p):
+    """Entry, SL और तीनों टारगेट; लग चुके टारगेट पर ✅।"""
+    lines = [f"Entry: {p['entry']:.2f}", f"SL: {p['sl']:.2f}"]
+    for i, t in enumerate(p["targets"]):
+        lines.append(f"Target {i + 1}: {t:.2f}" + (" ✅" if i < p.get("hit", 0) else ""))
+    return "\n".join(lines)
+
+
+def send(text, name=None, reply=None):
+    """Telegram पर मैसेज भेजो, मैसेज की id लौटाओ।"""
     raw = os.environ.get("TELEGRAM_TOKEN", "")
     chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip().strip("\"'")
     # secret में "bot", स्पेस या कोट आ गए हों तो सिर्फ़ असली टोकन निकालो
@@ -37,10 +73,17 @@ def send(text):
         raise RuntimeError("TELEGRAM_TOKEN खाली या गलत है")
     if not chat:
         raise RuntimeError("TELEGRAM_CHAT_ID खाली है")
+    data = {"chat_id": chat, "text": text}
+    if name:
+        data["reply_markup"] = json.dumps(
+            {"inline_keyboard": [[{"text": "📈 Chart देखें", "url": chart(name)}]]})
+    if reply:
+        data["reply_parameters"] = json.dumps(
+            {"message_id": reply, "allow_sending_without_reply": True})
     for wait in (5, 20, None):
         try:
             r = requests.post(f"https://api.telegram.org/bot{m.group()}/sendMessage",
-                              data={"chat_id": chat, "text": text}, timeout=30)
+                              data=data, timeout=30)
         except requests.RequestException:
             raise RuntimeError("Telegram से कनेक्शन नहीं हुआ") from None
         if r.status_code == 429 and wait:
@@ -51,7 +94,7 @@ def send(text):
                                "TELEGRAM_TOKEN secret में डालें")
         if not r.ok:
             raise RuntimeError(f"Telegram error {r.status_code}: {r.text[:200]}")
-        return
+        return r.json()["result"]["message_id"]
 
 
 def fo_stocks():
@@ -180,16 +223,13 @@ def find_signal(data):
 
 
 def message(name, s):
-    strong = "STRONG " if s["score"] >= 7 else ""
     icon = "🟢" if s["side"] == "BUY" else "🔴"
-    t1, t2, t3 = s["targets"]
     return (f"📋 PAPER TRADING (1 घंटा Order Block)\n"
-            f"{icon} {strong}{s['side']}: {name}\n"
-            f"Entry: {s['entry']:.2f}\nSL: {s['sl']:.2f}\n"
-            f"Target: {t1:.2f} / {t2:.2f} / {t3:.2f}\n"
-            f"Volume: {s['volume']:,} (औसत का {s['ratio']:.1f} गुना)\n"
-            f"RSI: {s['rsi']:.0f}\n"
-            f"Score: {s['score']}/10 (ताक़त {s['score'] * 10}%)")
+            f"{icon} {s['side']}: {name}\n"
+            f"{levels(s)}\n"
+            f"Score: {s['score']}/10 {strength(s['score'])}\n"
+            f"{rsi_text(s['rsi'], s['sign'])}\n"
+            f"Volume: {s['volume']:,} (औसत का {s['ratio']:.1f} गुना)")
 
 
 def pick_option(rows, kind, price, today):
@@ -227,15 +267,17 @@ def option_trade(name, key, s, token, state):
         return
     sl = price * 0.75
     targets = [price * 1.25, price * 1.5, price * 1.75]
-    send(f"📋 PAPER TRADING (ऑप्शन)\n"
-         f"🟢 BUY {label}\nExpiry: {o['date']}\nLot: {o.get('lot_size')}\n"
-         f"Buy भाव: {price:.2f}\nSL: {sl:.2f}\n"
-         f"Target: {targets[0]:.2f} / {targets[1]:.2f} / {targets[2]:.2f}\n"
-         f"Option volume: {q['volume']:,}\nSignal score: {s['score']}/10")
-    state["open"][label] = {"side": "BUY", "sign": 1, "entry": price, "sl": sl,
-                            "targets": targets, "score": s["score"], "hit": 0,
-                            "key": o["instrument_key"], "expiry": o["date"],
-                            "time": now.isoformat()}
+    trade = {"side": "BUY", "sign": 1, "entry": price, "sl": sl,
+             "targets": targets, "score": s["score"], "hit": 0,
+             "key": o["instrument_key"], "expiry": o["date"],
+             "time": now.isoformat()}
+    trade["msg"] = send(f"📋 PAPER TRADING (ऑप्शन)\n"
+                        f"🟢 BUY {label}\nExpiry: {o['date']}\nLot: {o.get('lot_size')}\n"
+                        f"{levels(trade)}\n"
+                        f"Signal score: {s['score']}/10 {strength(s['score'])}\n"
+                        f"{name} {rsi_text(s['rsi'], s['sign'])}\n"
+                        f"Option volume: {q['volume']:,}", label)
+    state["open"][label] = trade
 
 
 def update(name, p, data):
@@ -254,14 +296,16 @@ def update(name, p, data):
                 if not ((c["h"] >= target) if buy else (c["l"] <= target)):
                     break
                 p["hit"] += 1
-                send(f"📋 PAPER: {name} Target {p['hit']} ✅ {target:.2f}")
+                send(f"📋 PAPER: {name}\n🎯 Target {p['hit']} लग गया ✅\n{levels(p)}",
+                     name, p.get("msg"))
             if p["hit"] == 3:
                 exit_price, reason = p["targets"][2], "TARGET 3"
         p["time"] = c["t"].isoformat()
         if reason:
             points = (exit_price - p["entry"]) * p["sign"]
-            send(f"📋 PAPER बंद: {name} ({reason})\nExit: {exit_price:.2f}\n"
-                 f"Points: {points:+.2f}")
+            title = "🛑 Stop Loss लग गया" if reason == "SL" else "🏆 तीनों टारगेट पूरे"
+            send(f"📋 PAPER बंद: {name}\n{title}\n{levels(p)}\n"
+                 f"Exit: {exit_price:.2f}\nPoints: {points:+.2f}", name, p.get("msg"))
             new = not os.path.exists(TRADES_FILE)
             with open(TRADES_FILE, "a", newline="") as f:
                 w = csv.writer(f)
@@ -311,7 +355,7 @@ def main():
             elif p and p.get("expiry", "9999") <= str(now.date()) and (now.hour, now.minute) >= closing(p["key"]):
                 last = data[-1]["c"] if data else p["entry"]
                 send(f"📋 PAPER बंद: {name} (EXPIRY)\nआखिरी भाव: {last:.2f}\n"
-                     f"Points: {last - p['entry']:+.2f}")
+                     f"Points: {(last - p['entry']) * p['sign']:+.2f}", name, p.get("msg"))
                 del state["open"][name]
             if name not in stocks:
                 continue # ऑप्शन पर नया सिग्नल नहीं ढूँढना
@@ -329,9 +373,9 @@ def main():
     found.sort(key=lambda x: -x[2]["score"])
     for name, key, s in found:
         try:
-            send(message(name, s))
+            msg = send(message(name, s), name)
             state["seen"][name] = s["time"]
-            state["open"][name] = {**s, "key": key, "hit": 0}
+            state["open"][name] = {**s, "key": key, "hit": 0, "msg": msg}
             time.sleep(3)
             if s["score"] >= MIN_OPTION_SCORE:
                 option_trade(name, key, s, token, state)
