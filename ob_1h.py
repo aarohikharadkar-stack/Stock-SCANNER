@@ -506,4 +506,53 @@ def main():
                 send(f"📋 PAPER बंद: {name} (EXPIRY)\nआखिरी भाव: {last:.2f}\n"
                      f"Points: {(last - p['entry']) * p['sign']:+.2f}", name, p.get("msg"))
                 del state["open"][name]
-            name =
+            name = name.split("|")[0]
+            if name not in stocks:
+                continue # ऑप्शन पर नया सिग्नल नहीं ढूँढना
+            special = name in INDICES or name in COMMODITIES
+            if not data or (not special and data[-1]["c"] <= MIN_PRICE):
+                continue
+            if name in done_names:
+                continue
+            done_names.add(name)
+            datasets[name] = data
+            end = min(data[-1]["t"] + timedelta(hours=1), at(data[-1]["t"].date(), closing(key)))
+            for s in find_signals(data):
+                # सिर्फ़ STRONG स्कोर, और RSI भी उसी दिशा में (BUY >= 50, SELL <= 50)
+                if s["score"] < MIN_SIGNAL_SCORE or (s["rsi"] - 50) * s["sign"] < 0:
+                    continue
+                tag = f"{name}|{s['source']}"
+                # सिर्फ़ ताज़ा सिग्नल; एक स्टॉक में हर script का एक ही खुला ट्रेड
+                busy = any(k.split("|")[0].split()[0] == name and k.endswith("|" + s["source"])
+                           for k in state["open"])
+                if not busy and state["seen"].get(tag) != s["time"] and now - end <= timedelta(hours=2):
+                    found.append((name, stocks[name], s))
+        except Exception as e:
+            errors.append(f"{name}: {e}")
+    found.sort(key=lambda x: -x[2]["score"])
+    for name, key, s in found:
+        try:
+            s["blocks"] = order_blocks(datasets[name])
+            done = False
+            if s["score"] >= MIN_OPTION_SCORE:
+                try:
+                    done = option_trade(name, key, s, token, state)
+                except Exception as e:
+                    errors.append(f"{name}: {e}")
+            if not done:
+                msg = send(message(name, s), name)
+                state["open"][f"{name}|{s['source']}"] = {**s, "key": key, "hit": 0, "msg": msg}
+            state["seen"][f"{name}|{s['source']}"] = s["time"]
+            time.sleep(3)
+        except Exception as e:
+            errors.append(f"{name}: {e}")
+    with open(STATE_FILE, "w") as f:
+        json.dump(state, f)
+    print(f"जाँचे: {len(names)}, नए सिग्नल: {len(found)}, गलती: {len(errors)}")
+    if errors:
+        print("\n".join(errors[:20]))
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()
