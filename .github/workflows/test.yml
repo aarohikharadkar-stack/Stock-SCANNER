@@ -1,0 +1,34 @@
+name: Test Groups
+on: workflow_dispatch
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHAT_ID_PAPER: ${{ secrets.CHAT_ID_PAPER }}
+          CHAT_ID_INDICATOR: ${{ secrets.CHAT_ID_INDICATOR }}
+          CHAT_ID_OPTION: ${{ secrets.CHAT_ID_OPTION }}
+        run: |
+          cat > t.py <<'EOF'
+          import os, urllib.request, urllib.parse, urllib.error
+          for t in ["TELEGRAM_BOT_TOKEN", "TELEGRAM_TOKEN", "BOT_TOKEN"]:
+              tok = os.environ.get(t, "").strip()
+              if not tok:
+                  print(t, "-> EMPTY")
+                  continue
+              for c in ["CHAT_ID_PAPER", "CHAT_ID_INDICATOR", "CHAT_ID_OPTION"]:
+                  cid = os.environ.get(c, "").strip()
+                  if not cid:
+                      print(c, "-> EMPTY")
+                      continue
+                  d = urllib.parse.urlencode({"chat_id": cid, "text": "Test " + c}).encode()
+                  try:
+                      urllib.request.urlopen("https://api.telegram.org/bot" + tok + "/sendMessage", d)
+                      print(t, c, "-> OK")
+                  except urllib.error.HTTPError as e:
+                      print(t, c, "->", e.read().decode())
+          EOF
+          python3 t.py
