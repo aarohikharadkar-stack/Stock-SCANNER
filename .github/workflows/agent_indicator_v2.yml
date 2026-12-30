@@ -39,7 +39,7 @@ jobs:
       - name: Run scanner
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN || secrets.TELEGRAM_TOKEN || secrets.BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || secrets.CHAT_ID }}
+          TELEGRAM_CHAT_ID: ${{ secrets.CHAT_ID_INDICATOR }}
           TEST_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.test_mode }}
         run: |
           HOUR=$(TZ=Asia/Kolkata date +%H%M)
@@ -52,4 +52,3 @@ jobs:
         with:
           path: state.json
           key: agent-state-${{ github.run_id }}
-
