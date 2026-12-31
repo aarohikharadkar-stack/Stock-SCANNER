@@ -1,0 +1,22 @@
+name: Get Chat ID
+on: workflow_dispatch
+jobs:
+  get:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          T: ${{ secrets.TELEGRAM_BOT_TOKEN || secrets.TELEGRAM_TOKEN || secrets.BOT_TOKEN }}
+        run: |
+          cat > a.py <<'EOF'
+          import os, json, urllib.request
+          u = "https://api.telegram.org/bot" + os.environ["T"].strip() + "/getUpdates"
+          r = json.load(urllib.request.urlopen(u))
+          found = {}
+          for x in r["result"]:
+              m = x.get("message") or x.get("my_chat_member") or {}
+              c = m.get("chat", {})
+              if "title" in c:
+                  found[c["title"]] = c["id"]
+          print(found if found else "EMPTY")
+          EOF
+          python3 a.py
