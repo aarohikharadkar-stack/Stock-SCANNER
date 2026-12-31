@@ -2,8 +2,9 @@ name: OB 1H Paper Trading
 
 on:
   schedule:
-    - cron: "47 4-9 * * 1-5"
-    - cron: "32 10-18 * * 1-5"
+    - cron: "37 2 * * 1-5"
+    - cron: "7 7 * * 1-5"
+    - cron: "7 12 * * 1-5"
   workflow_dispatch:
 
 permissions:
@@ -16,28 +17,39 @@ concurrency:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 358
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - run: pip install requests
-      - run: python ob_1h.py
+      - name: Run loop
         env:
           UPSTOX_TOKEN: ${{ secrets.UPSTOX_TOKEN }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.CHAT_ID_PAPER }}
-      - name: Save record
-        if: always()
         run: |
           git config user.name "orb-bot"
           git config user.email "orb-bot@users.noreply.github.com"
-          for f in ob_state.json ob_trades.csv; do
-            if [ -f "$f" ]; then git add "$f"; fi
+          START=$(TZ=Asia/Kolkata date -d "09:00" +%s)
+          WAIT=$((START - $(date +%s)))
+          if [ $WAIT -gt 0 ]; then sleep $WAIT; fi
+          NOW=$(TZ=Asia/Kolkata date +%H%M)
+          if [ "$NOW" -lt 1330 ]; then E=13:30
+          elif [ "$NOW" -lt 1830 ]; then E=18:30
+          else E=23:59; fi
+          END=$(TZ=Asia/Kolkata date -d "$E" +%s)
+          while [ $(date +%s) -lt $END ]; do
+            python ob_1h.py || echo "error, next try"
+            for f in ob_state.json ob_trades.csv; do
+              if [ -f "$f" ]; then git add "$f"; fi
+            done
+            if ! git diff --cached --quiet; then
+              git commit -m "OB record"
+              { git pull --rebase --autostash && git push; } || git rebase --abort || true
+            fi
+            sleep 180
           done
-          if ! git diff --cached --quiet; then
-            git commit -m "OB record"
-            git pull --rebase --autostash
-            git push
-          fi
