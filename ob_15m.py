@@ -1,4 +1,5 @@
 import csv
+from html import escape
 import io
 import json
 import os
@@ -14,6 +15,7 @@ import ob_1h as m
 
 # ---------- इमेज रिपोर्ट ----------
 
+TITLE = "15 मिनट चार्ट पे आज के सिग्नल"
 NAVY, WHITE, GRID = (22, 40, 70), (255, 255, 255), (180, 190, 210)
 RED, GREEN, BLUE = (205, 40, 40), (30, 145, 70), (55, 95, 165)
 LIGHT_RED, LIGHT_GREEN = (252, 220, 220), (214, 242, 222)
@@ -69,27 +71,30 @@ def draw_image(rows, day, clock):
 
     total_w = sum(WIDTHS) + 80
     height = 300 + 120 + 90 * len(rows) + 190
-    img = Image.new("RGB", (total_w, height), (246, 248, 255))
+    img = Image.new("RGB", (total_w, height), (14, 22, 36))
     d = ImageDraw.Draw(img)
 
     # ऊपर का बैनर: नीले से नारंगी रंग
     for x in range(40, total_w - 40):
         k = x / total_w
-        d.line([(x, 30), (x, 260)], fill=tuple(int(a + (b - a) * k) for a, b in zip((88, 50, 170), (215, 45, 125))))
+        d.line([(x, 30), (x, 260)], fill=tuple(int(a + (b - a) * k) for a, b in zip((19, 36, 63), (224, 82, 15))))
     # ऊपर जाता तीर
     d.line([(1970, 225), (2060, 140), (2110, 180), (2215, 80)], fill=(70, 200, 90), width=18)
     d.polygon([(2245, 55), (2170, 70), (2230, 128)], fill=(70, 200, 90))
 
-    write(100, 145, t("15 मिनट चार्ट पे आज के सिग्नल", "TODAY'S SIGNALS ON 15 MIN CHART"), 70, (255, 225, 100), True)
+    write(100, 145, t("15 मिनट चार्ट पे आज के सिग्नल", "TODAY'S SIGNALS ON 15 MIN CHART"), 70, WHITE, True)
     write(100, 220, f"{day}  |  {clock}", 34, WHITE, True)
 
     y = 290
     x = 40
-    colors = [(88, 50, 170), (0, 130, 140), BLUE, RED, GREEN, GREEN, GREEN, (225, 115, 20), (205, 45, 130)]
-    for w, (hi, en), head in zip(WIDTHS, HEADS, colors):
-        d.rectangle([x, y, x + w, y + 120], fill=head, outline=WHITE, width=3)
+    order = [0, 2, 1, 3, 4, 5, 6, 7, 8]  # बाय प्राइस पहले, फिर बाइंग टाइम
+    for c in order:
+        w, (hi, en) = WIDTHS[c], HEADS[c]
+        if c == 1:
+            hi, en = "बाइंग टाइम", "BUY TIME"
+        d.rectangle([x, y, x + w, y + 120], fill=(26, 39, 64), outline=(43, 62, 92), width=2)
         write(x, y + 58, t(hi, en), 36, WHITE, True, w)
-        write(x, y + 98, en, 22, WHITE, False, w)
+        write(x, y + 98, en, 22, (140, 160, 190), False, w)
         x += w
     y += 120
 
@@ -105,18 +110,17 @@ def draw_image(rows, day, clock):
             status, badge = t("बाइंग चालू है", "RUNNING"), BLUE
         values = [r["name"], r["at"], r["entry"], r["sl"], *r["targets"], r["source"], status]
         x = 40
-        for col, (w, v) in enumerate(zip(WIDTHS, values)):
-            fill = WHITE if i % 2 == 0 else (240, 234, 255)
-            color, bold = (25, 25, 35), col == 0
-            if col == 0:
-                color = (88, 50, 170)
+        for col in order:
+            w, v = WIDTHS[col], values[col]
+            fill = (18, 29, 48) if i % 2 == 0 else (23, 35, 56)
+            color, bold = (232, 238, 248), col == 0
             if col == 2:
-                color, bold = BLUE, True
+                color, bold = (124, 192, 255), True
             if col == 3 and stopped:
-                fill, color, bold = LIGHT_RED, RED, True
+                fill, color, bold = (58, 28, 34), (255, 107, 94), True
             if col in (4, 5, 6) and hit >= col - 3:
-                fill, color, bold = LIGHT_GREEN, GREEN, True
-            d.rectangle([x, y, x + w, y + 90], fill=fill, outline=GRID, width=2)
+                fill, color, bold = (20, 55, 47), (62, 224, 138), True
+            d.rectangle([x, y, x + w, y + 90], fill=fill, outline=(43, 62, 92), width=2)
             if col == 8:
                 d.rounded_rectangle([x + 12, y + 14, x + w - 12, y + 76], 12, fill=badge)
                 color, bold = WHITE, True
@@ -126,11 +130,11 @@ def draw_image(rows, day, clock):
         y += 90
 
     counts = [sum(r["sl_hit"] for r in rows)] + [sum(r["hit"] >= n for r in rows) for n in (1, 2, 3)]
-    d.rectangle([40, y + 20, total_w - 40, y + 90], fill=NAVY)
+    d.rectangle([40, y + 20, total_w - 40, y + 90], fill=(26, 39, 64))
     write(40, y + 68, f"TOTAL: {len(rows)}   |   SL HIT: {counts[0]}   |   T1: {counts[1]}   |   "
           f"T2: {counts[2]}   |   T3: {counts[3]}", 34, WHITE, True, total_w - 80)
     write(40, y + 145, t("नोट: केवल शैक्षणिक उद्देश्यों के लिए (पेपर ट्रेडिंग)",
-                         "For educational purposes only (paper trading)"), 28, NAVY, False, total_w - 80)
+                         "For educational purposes only (paper trading)"), 28, (160, 178, 205), False, total_w - 80)
     return img
 
 
@@ -144,18 +148,66 @@ def send_images(rows, clock, day, caption):
         buf = io.BytesIO()
         draw_image(rows[start:start + 15], day, clock).save(buf, "PNG")
         r = requests.post(f"https://api.telegram.org/bot{found.group()}/sendPhoto",
-                          data={"chat_id": chat, "caption": caption,
-                                "reply_markup": stock_buttons(rows[start:start + 15])},
+                          data={"chat_id": chat, "caption": caption},
                           files={"photo": ("report.png", buf.getvalue(), "image/png")},
                           timeout=60)
         if not r.ok:
             raise RuntimeError(f"Telegram error {r.status_code}")
+    send_page(rows, clock, day, found.group(), chat)
 
 
-def stock_buttons(rows):
-    """हर स्टॉक का बटन, दबाते ही उसका TradingView चार्ट खुले।"""
-    keys = [{"text": f"📈 {r['name']}", "url": m.buttons(r["link"])[0][0]["url"]} for r in rows]
-    return json.dumps({"inline_keyboard": [keys[i:i + 2] for i in range(0, len(keys), 2)]})
+def send_page(rows, clock, day, token, chat):
+    """क्लिक होने वाली रिपोर्ट: स्टेटस दबाओ तो चार्ट, टाइम दबाओ तो सिग्नल मैसेज।"""
+    def money(v):
+        return v if isinstance(v, str) else f"{v:,.2f}"
+
+    body = ""
+    for r in rows:
+        links = m.buttons(r["link"])[0]
+        trade_url, share_url = escape(links[0]["url"]), escape(links[-1]["url"])
+        at = escape(r["at"])
+        if r.get("msg") and chat.startswith("-100"):
+            at = f'<a class="t" href="https://t.me/c/{chat[4:]}/{r["msg"]}">💬 {at}</a>'
+        if r["sl_hit"]:
+            kind, status = "sl", "✖ स्टॉप लॉस हिट"
+        elif r["hit"]:
+            kind, status = "ok", f"✔ टारगेट {r['hit']} हिट"
+        else:
+            kind, status = "run", "बाइंग चालू है"
+        cells = [f'<td class="name"><a href="{share_url}">📈 {escape(r["name"])}</a></td>',
+                 f"<td>₹{money(r['entry'])}</td>", f"<td>{at}</td>",
+                 f'<td class="{"red" if r["sl_hit"] else ""}">{money(r["sl"])}</td>']
+        cells += [f'<td class="{"green" if r["hit"] > i else ""}">{money(t)}</td>'
+                  for i, t in enumerate(r["targets"])]
+        cells += [f"<td>{escape(r['source'])}</td>",
+                  f'<td><a class="badge {kind}" href="{trade_url}">{status} ↗</a></td>']
+        body += "<tr>" + "".join(cells) + "</tr>"
+    heads = ["स्टॉक", "बाय प्राइस", "बाइंग टाइम", "स्टॉप लॉस", "टारगेट 1", "टारगेट 2",
+             "टारगेट 3", "सॉफ्टवेयर", "स्टेटस"]
+    page = f"""<!doctype html><html lang="hi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>{TITLE}</title><style>
+body{{margin:0;padding:12px;background:#0e1624;color:#e8eef8;font-family:sans-serif}}
+header{{background:linear-gradient(100deg,#13243f 45%,#e0520f);border-radius:14px;padding:16px}}
+h1{{margin:0 0 8px;font-size:22px}}
+.wrap{{overflow-x:auto;margin-top:12px;border:1px solid #2b3e5c;border-radius:10px}}
+table{{border-collapse:collapse;white-space:nowrap;width:100%;font-size:14px}}
+th,td{{border:1px solid #2b3e5c;padding:11px 10px;text-align:center}}
+th{{background:#1a2740}} td{{background:#121d30}}
+th:first-child,td.name{{position:sticky;left:0;text-align:left}}
+a{{color:#fff;text-decoration:none;font-weight:bold}} a.t{{color:#8cc8ff}}
+.green{{color:#3ee08a;background:#14372f;font-weight:bold}}
+.red{{color:#ff6b5e;background:#3a1c22;font-weight:bold}}
+.badge{{display:inline-block;padding:7px 12px;border-radius:8px;border:1px solid}}
+.ok{{color:#3ee08a;background:#10382a}} .sl{{color:#ff6b5e;background:#3a1c22}}
+.run{{color:#7cc0ff;background:#142c4d}}</style></head><body>
+<header><h1>{TITLE}</h1>{day} &nbsp;|&nbsp; {clock}</header>
+<div class="wrap"><table><tr>{"".join(f"<th>{h}</th>" for h in heads)}</tr>{body}</table></div>
+<p>स्टेटस या स्टॉक का नाम दबाएँ: TradingView चार्ट। नोट: केवल पेपर ट्रेडिंग।</p></body></html>"""
+    r = requests.post(f"https://api.telegram.org/bot{token}/sendDocument",
+                      data={"chat_id": chat, "caption": "👆 क्लिक वाली रिपोर्ट, खोलने के लिए दबाएँ"},
+                      files={"document": ("signals.html", page.encode(), "text/html")}, timeout=60)
+    if not r.ok:
+        print("HTML रिपोर्ट नहीं भेजी गई:", r.status_code)
 
 
 def load_state():
@@ -177,9 +229,21 @@ def row(name, p, entry, hit, sl_hit):
     title = " ".join(label.split()[:3])
     if p.get("side") == "SELL":
         title += " (SELL)"
-    return {"at": p.get("at") or "-", "link": label, "name": title, "entry": entry, "sl": p.get("sl", "-"),
+    return {"msg": p.get("msg"), "at": p.get("at") or "-", "link": label, "name": title, "entry": entry, "sl": p.get("sl", "-"),
             "targets": p.get("targets", ["-", "-", "-"]), "source": source or "-",
             "hit": hit, "sl_hit": sl_hit}
+
+
+def old_time(name):
+    """पुराने ट्रेड का समय: state फ़ाइल में वह ट्रेड पहली बार कब सेव हुआ था।"""
+    try:
+        if os.path.exists(".git/shallow"):
+            subprocess.run(["git", "fetch", "--unshallow", "-q"], capture_output=True, timeout=120)
+        out = subprocess.run(["git", "log", "--reverse", "--format=%ct", "-S", json.dumps(name),
+                              "--", m.STATE_FILE], capture_output=True, text=True, timeout=60).stdout.split()
+        return datetime.fromtimestamp(int(out[0]), m.IST).strftime("%d-%b %I:%M %p") if out else None
+    except Exception:
+        return None
 
 
 def report(before):
@@ -200,8 +264,13 @@ def report(before):
             if not at and name not in before.get("open", {}):
                 at = now.strftime("%d-%b %I:%M %p")
             book[name] = {k: p[k] for k in ("side", "entry", "sl", "targets")}
-            book[name]["at"] = at
+            book[name]["at"] = at or old_time(name)
+            book[name]["msg"] = p.get("msg")
     closed = closed_today(day)
+    for r in closed:
+        old = book.setdefault(r["name"], {"side": r["side"]})
+        if not old.get("at"):
+            old["at"] = old_time(r["name"])
 
     def save():
         state["report"] = sent
@@ -384,75 +453,4 @@ def draw_chart(name, data, s, trade):
     levels += [(f"T{n + 1}", t, GREEN) for n, t in enumerate(s["targets"])]
     levels += [(f"S{n + 1}", v, (90, 140, 110)) for n, v in enumerate(supports)]
     levels += [(f"R{n + 1}", v, (170, 100, 100)) for n, v in enumerate(resists)]
-    prices = [v for _, v, _ in levels] + [c["h"] for c in data] + [c["l"] for c in data]
-    low, high = min(prices), max(prices)
-    pad = (high - low) * 0.05 or 1
-    low, high = low - pad, high + pad
-
-    def y(v):
-        return 675 + (high - v) / (high - low) * 625
-
-    for z, fill in ((bull, LIGHT_GREEN), (bear, LIGHT_RED)):
-        if z and z[1] > low and z[0] < high:
-            d.rectangle([30, y(min(z[1], high)), 970, y(max(z[0], low))], fill=fill)
-    step = 940 / len(data)
-    top = max((c["v"] for c in data), default=0) or 1
-    for i, c in enumerate(data):
-        x = 30 + i * step + step / 2
-        color = GREEN if c["c"] >= c["o"] else RED
-        d.line([(x, y(c["h"])), (x, y(c["l"]))], fill=color, width=2)
-        a1, b1 = sorted([y(c["o"]), y(c["c"])])
-        half = max(min(step * 0.35, 12), 1)
-        d.rectangle([x - half, a1, x + half, max(b1, a1 + 2)], fill=color)
-        d.rectangle([x - half, 1440 - c["v"] / top * 110, x + half, 1440], fill=color)
-    last = -100
-    for label, v, color in sorted(levels, key=lambda z: -z[1]):
-        d.line([(30, y(v)), (970, y(v))], fill=color, width=3 if label[0] not in "SR" or label == "SL" else 1)
-        ly = max(y(v) - 12, last + 26)
-        last = ly
-        d.text((985, ly), f"{label} {num(v)}", font=font(21), fill=color)
-    d.text((30, 1455), "15 MIN  |  " + data[0]["t"].strftime("%d-%b") + " to "
-           + data[-1]["t"].strftime("%d-%b %H:%M") + "  |  PAPER TRADING", font=font(24), fill=NAVY)
-    return img
-
-
-def send_charts():
-    if not SIGNALS:
-        return
-    found = re.search(r"\d+:[A-Za-z0-9_-]{30,}", os.environ.get("TELEGRAM_TOKEN", ""))
-    chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip().strip("\"'")
-    if not found or not chat:
-        return
-    prepare()
-    for name, key, s, trade in SIGNALS:
-        try:
-            if not CANDLES.get(key):
-                continue
-            buf = io.BytesIO()
-            draw_chart(name, CANDLES[key], s, trade).save(buf, "PNG")
-            form = {"chat_id": chat, "caption": f"📈 {name} {s['side']} - {s['source']} (15 मिनट)"}
-            form["reply_markup"] = json.dumps(
-                {"inline_keyboard": m.buttons(trade[3] if trade else name)})
-            if trade and trade[2]:
-                form["reply_parameters"] = json.dumps(
-                    {"message_id": trade[2], "allow_sending_without_reply": True})
-            r = requests.post(f"https://api.telegram.org/bot{found.group()}/sendPhoto", data=form,
-                              files={"photo": ("chart.png", buf.getvalue(), "image/png")}, timeout=60)
-            if not r.ok:
-                print("चार्ट नहीं भेजा गया:", r.status_code)
-        except Exception as e:
-            print("चार्ट नहीं भेजा गया:", type(e).__name__)
-
-
-before = load_state()
-try:
-    m.main()
-finally:
-    try:
-        send_charts()
-    except Exception as e:
-        print("चार्ट नहीं भेजा गया:", type(e).__name__)
-    try:
-        report(before)
-    except Exception as e:
-        print("रिपोर्ट नहीं भेजी जा सकी:", type(e).__name__, e if isinstance(e, RuntimeError) else "")
+    p
