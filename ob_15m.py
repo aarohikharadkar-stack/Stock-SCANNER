@@ -453,4 +453,75 @@ def draw_chart(name, data, s, trade):
     levels += [(f"T{n + 1}", t, GREEN) for n, t in enumerate(s["targets"])]
     levels += [(f"S{n + 1}", v, (90, 140, 110)) for n, v in enumerate(supports)]
     levels += [(f"R{n + 1}", v, (170, 100, 100)) for n, v in enumerate(resists)]
-    p
+    prices = [v for _, v, _ in levels] + [c["h"] for c in data] + [c["l"] for c in data]
+    low, high = min(prices), max(prices)
+    pad = (high - low) * 0.05 or 1
+    low, high = low - pad, high + pad
+
+    def y(v):
+        return 675 + (high - v) / (high - low) * 625
+
+    for z, fill in ((bull, LIGHT_GREEN), (bear, LIGHT_RED)):
+        if z and z[1] > low and z[0] < high:
+            d.rectangle([30, y(min(z[1], high)), 970, y(max(z[0], low))], fill=fill)
+    step = 940 / len(data)
+    top = max((c["v"] for c in data), default=0) or 1
+    for i, c in enumerate(data):
+        x = 30 + i * step + step / 2
+        color = GREEN if c["c"] >= c["o"] else RED
+        d.line([(x, y(c["h"])), (x, y(c["l"]))], fill=color, width=2)
+        a1, b1 = sorted([y(c["o"]), y(c["c"])])
+        half = max(min(step * 0.35, 12), 1)
+        d.rectangle([x - half, a1, x + half, max(b1, a1 + 2)], fill=color)
+        d.rectangle([x - half, 1440 - c["v"] / top * 110, x + half, 1440], fill=color)
+    last = -100
+    for label, v, color in sorted(levels, key=lambda z: -z[1]):
+        d.line([(30, y(v)), (970, y(v))], fill=color, width=3 if label[0] not in "SR" or label == "SL" else 1)
+        ly = max(y(v) - 12, last + 26)
+        last = ly
+        d.text((985, ly), f"{label} {num(v)}", font=font(21), fill=color)
+    d.text((30, 1455), "15 MIN  |  " + data[0]["t"].strftime("%d-%b") + " to "
+           + data[-1]["t"].strftime("%d-%b %H:%M") + "  |  PAPER TRADING", font=font(24), fill=NAVY)
+    return img
+
+
+def send_charts():
+    if not SIGNALS:
+        return
+    found = re.search(r"\d+:[A-Za-z0-9_-]{30,}", os.environ.get("TELEGRAM_TOKEN", ""))
+    chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip().strip("\"'")
+    if not found or not chat:
+        return
+    prepare()
+    for name, key, s, trade in SIGNALS:
+        try:
+            if not CANDLES.get(key):
+                continue
+            buf = io.BytesIO()
+            draw_chart(name, CANDLES[key], s, trade).save(buf, "PNG")
+            form = {"chat_id": chat, "caption": f"📈 {name} {s['side']} - {s['source']} (15 मिनट)"}
+            form["reply_markup"] = json.dumps(
+                {"inline_keyboard": m.buttons(trade[3] if trade else name)})
+            if trade and trade[2]:
+                form["reply_parameters"] = json.dumps(
+                    {"message_id": trade[2], "allow_sending_without_reply": True})
+            r = requests.post(f"https://api.telegram.org/bot{found.group()}/sendPhoto", data=form,
+                              files={"photo": ("chart.png", buf.getvalue(), "image/png")}, timeout=60)
+            if not r.ok:
+                print("चार्ट नहीं भेजा गया:", r.status_code)
+        except Exception as e:
+            print("चार्ट नहीं भेजा गया:", type(e).__name__)
+
+
+before = load_state()
+try:
+    m.main()
+finally:
+    try:
+        send_charts()
+    except Exception as e:
+        print("चार्ट नहीं भेजा गया:", type(e).__name__)
+    try:
+        report(before)
+    except Exception as e:
+        print("रिपोर्ट नहीं भेजी जा सकी:", type(e).__name__, e if isinstance(e, RuntimeError) else "")
